@@ -44,7 +44,7 @@ interface NpmPackage {
   versions: Record<string, {
     repository?: { type: string; url: string };
     dist?: { attestations?: unknown; [key: string]: unknown };
-    _npmUser?: { name: string; email?: string };
+    _npmUser?: { name: string; email?: string; approver?: { name: string; email?: string } };
   }>;
   time: Record<string, string>; // ISO timestamps per version + "created"/"modified"
   maintainers?: { name: string; email?: string }[];
@@ -644,6 +644,12 @@ async function checkNpmProvenance(
   }
 }
 
+/** Who 2FA-approved the latest release via npm Staged Publishing, or null if it was published directly. */
+export function latestReleaseStagedApprover(pkg: Pick<NpmPackage, "dist-tags" | "versions">): string | null {
+  const latest = pkg["dist-tags"]?.latest;
+  return (latest && pkg.versions?.[latest]?._npmUser?.approver?.name) || null;
+}
+
 /**
  * Detect npm Staged Publishing adoption for a package.
  *
@@ -656,6 +662,8 @@ async function checkNpmProvenance(
  * was present but the CI pipeline itself was compromised.
  *
  * Detection (two-tier):
+ *  0. latest version's _npmUser.approver — the registry records who 2FA-approved a staged release
+ *     (durable; catches local `npm stage publish` flows, e.g. cross-spawn 7.1.1+, which no workflow scan sees)
  *  1. dist-tags.stage present — active staged version pending promotion (free: already in registry metadata)
  *  2. GitHub Actions workflow file scan — finds `npm stage` or `@npm/staged-publish` patterns
  *     (costs 1 + up to 3 GitHub API calls; only runs when a linked repo is available)
@@ -666,8 +674,8 @@ async function checkStagedPublishing(
   pkg: NpmPackage,
   repoUrl: string | null
 ): Promise<boolean | null> {
-  // Tier 1: active stage dist-tag (zero extra requests — already in registry response)
-  if (pkg["dist-tags"]["stage"]) {
+  // Tier 0/1: approver on latest release, or an active stage dist-tag (zero extra requests)
+  if (latestReleaseStagedApprover(pkg) || pkg["dist-tags"]["stage"]) {
     return true;
   }
 
