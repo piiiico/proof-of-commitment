@@ -5,6 +5,8 @@
 [![Commitment Score](https://poc-backend.amdal-dev.workers.dev/badge/npm/proof-of-commitment)](https://getcommit.dev/audit?packages=proof-of-commitment)
 [![npm downloads](https://img.shields.io/npm/dw/proof-of-commitment)](https://www.npmjs.com/package/proof-of-commitment)
 [![Mentioned in Awesome MCP Servers](https://awesome.re/mentioned-badge.svg)](https://github.com/punkpeye/awesome-mcp-servers)
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-piiiico-proof-of-commitment-f3911139/badge.svg)](https://www.tensorblock.co/mcp/servers/github-piiiico-proof-of-commitment-f3911139)
+
 
 > **Stars lie. Behavioral signals don't.**
 
