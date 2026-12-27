@@ -3712,7 +3712,7 @@ export const DEFAULT_INTERNAL_TEST_EMAIL_PATTERNS =
   //                          counted as organic despite being an audit probe).
   //                          hawkaa = Håkon Åmdal's handle; domain is catch-all.
   //   *@example.com        — RFC 2606 reserved (cannot be registered)
-  //   *@example.invalid    — RFC 2606 reserved
+  //   *.invalid            — RFC 2606 reserved TLD
   // Specific third-party literals (cannot wildcard gmail.com / test.com / protonmail.com):
   //   hawkaamdal@gmail.com — Håkon's personal Gmail (per workspace standing facts)
   //   hawkaa+commit-tier-verify@gmail.com, hawkaa+mcp-test@gmail.com
@@ -3732,7 +3732,7 @@ export const DEFAULT_INTERNAL_TEST_EMAIL_PATTERNS =
   // 2026-07-04: *@hawkaa.net added — dogfood-watch+1782554632@hawkaa.net was the
   // organic 1 count; source now in sync with deployed (protonmail was added to
   // deployed worker before this source sync).
-  "*@amdal.dev,*@pico.amdal.dev,*@getcommit.dev,*@hawkaa.net,*@example.com,*@example.invalid,hawkaamdal@gmail.com,hawkaa+commit-tier-verify@gmail.com,hawkaa+mcp-test@gmail.com,hakon@test.com,test@test.com,hakon*@protonmail.com";
+  "*@amdal.dev,*@pico.amdal.dev,*@getcommit.dev,*@hawkaa.net,*@example.com,*.invalid,hawkaamdal@gmail.com,hawkaa+commit-tier-verify@gmail.com,hawkaa+mcp-test@gmail.com,hakon@test.com,test@test.com,hakon*@protonmail.com";
 
 export type McpTrafficStats = {
   today: {
@@ -6744,11 +6744,11 @@ async function runWeeklyDigest(env: Bindings): Promise<{ sent: number; skipped: 
     `SELECT id, email, packages FROM watchlist_subscriptions WHERE verified = 1`
   ).all<{ id: string; email: string; packages: string }>();
 
-  const rows = subscribers.results ?? [];
-  // NOTE: do not early-return when rows.length === 0 — free-tier api_key
-  // monitored_packages (added via `poc watch --email`) are processed later
-  // in this function. An empty watchlist_subscriptions table does not mean
-  // no digests to send.
+  // Own dogfood addresses got ~45 of 100 daily Resend sends on 12-27; nothing reads them.
+  const internal = parseEmailPatterns(env.INTERNAL_TEST_EMAIL_PATTERNS ?? DEFAULT_INTERNAL_TEST_EMAIL_PATTERNS);
+  const external = <T extends { email: string }>(r: T) => !isInternalTestEmail(r.email ?? "", internal);
+  const rows = (subscribers.results ?? []).filter(external);
+  // No early return on empty rows: free-tier monitored_packages follow below.
 
   const dateStr = new Date().toLocaleDateString("en-US", {
     month: "long", day: "numeric", year: "numeric",
@@ -6968,7 +6968,7 @@ Unsubscribe: ${unsubLink}`;
      GROUP BY ak.email, ak.id`
   ).all<{ api_key_id: string; email: string; packages: string }>();
 
-  const freeRows = freeRowsRes.results ?? [];
+  const freeRows = (freeRowsRes.results ?? []).filter(external);
 
   // Collect packages from free-tier rows that aren't already in scoreCache
   const newFreePackages = new Set<string>();
