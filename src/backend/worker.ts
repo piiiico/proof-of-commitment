@@ -27,7 +27,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod";
 import { buildCommitmentProfile, searchAndProfile } from "./brreg.ts";
 import { buildGitHubCommitmentProfile, parseGitHubInput } from "./github.ts";
-import { buildNpmCommitmentProfile, bulkFetchNpmWeeklyDownloads, flagWeeklyDownloads, digestRiskFlags, digestFlagLabel } from "./npm.ts";
+import { buildNpmCommitmentProfile, bulkFetchNpmWeeklyDownloads, flagWeeklyDownloads, digestRiskFlags, digestFlagLabel, isSuspiciouslyZeroDownloads } from "./npm.ts";
 import { buildPyPICommitmentProfile } from "./pypi.ts";
 import { provenanceStoppedFlag, type ProvenanceHistory } from "./provenance-history.ts";
 import { buildCargoCommitmentProfile } from "./cargo.ts";
@@ -7154,7 +7154,36 @@ function riskLevelFromScore(score: number | null, thresholdCritical: number, thr
   return "HEALTHY";
 }
 
-async function scorePackageForMonitoring(name: string, ecosystem: string): Promise<{ score: number | null; weekly_dl: number | null; maintainers: number | null }> {
+type MonitoringScore = { score: number | null; weekly_dl: number | null; maintainers: number | null };
+
+/**
+ * Degraded-fetch gate (2026-12-29): a failed npm downloads fetch bakes
+ * downloadMomentum=0 into commitmentScore (chalk 76→54 phantom Pro alert,
+ * 06:01Z email). Same gate /api/audit uses — unscorable this round, never
+ * "dropped 22 points".
+ */
+export function monitoringScoreFromNpmProfile(profile: { commitmentScore: number; recentWeeklyDownloads: number | null; versionCount: number; ageYears: number; maintainerCount: number | null }): MonitoringScore {
+  if (isSuspiciouslyZeroDownloads(profile.recentWeeklyDownloads, profile.versionCount, profile.ageYears)) {
+    return { score: null, weekly_dl: null, maintainers: profile.maintainerCount };
+  }
+  return { score: profile.commitmentScore, weekly_dl: profile.recentWeeklyDownloads, maintainers: profile.maintainerCount };
+}
+
+/**
+ * Every component fetch-failure scores 0, so upstream degradation only ever
+ * LOWERS a score. An alert-worthy first run earns exactly one re-run; keep
+ * the higher score — a real drop reproduces, a transient failure doesn't.
+ */
+export function needsConfirmationRescore(firstScore: number | null, oldScore: number | null, oldLevel: string | null, prelimLevel: string): boolean {
+  if (firstScore === null || oldScore === null) return false;
+  return oldScore - firstScore >= 10 || (prelimLevel === "CRITICAL" && oldLevel !== "CRITICAL");
+}
+
+export function pickConfirmedScore(first: MonitoringScore, rescore: MonitoringScore): MonitoringScore {
+  return rescore.score !== null && (first.score === null || rescore.score > first.score) ? rescore : first;
+}
+
+async function scorePackageForMonitoring(name: string, ecosystem: string): Promise<MonitoringScore> {
   try {
     if (ecosystem === "pypi") {
       const profile = await buildPyPICommitmentProfile(name);
@@ -7171,7 +7200,7 @@ async function scorePackageForMonitoring(name: string, ecosystem: string): Promi
     } else {
       const profile = await buildNpmCommitmentProfile(name);
       if (!profile) return { score: null, weekly_dl: null, maintainers: null };
-      return { score: profile.commitmentScore, weekly_dl: profile.recentWeeklyDownloads, maintainers: profile.maintainerCount };
+      return monitoringScoreFromNpmProfile(profile);
     }
   } catch {
     return { score: null, weekly_dl: null, maintainers: null };
@@ -7257,7 +7286,11 @@ async function runProMonitoringScan(env: Bindings): Promise<ProScanResult> {
     for (let i = 0; i < pkgRows.length; i += MAX_CONCURRENT) {
       const batch = pkgRows.slice(i, i + MAX_CONCURRENT);
       const batchResults = await Promise.all(batch.map(async (pkg: typeof pkgRows[number]): Promise<ScannedPkg> => {
-        const scored = await scorePackageForMonitoring(pkg.name, pkg.ecosystem);
+        let scored = await scorePackageForMonitoring(pkg.name, pkg.ecosystem);
+        // Confirmation re-score (2026-12-29, see needsConfirmationRescore).
+        if (needsConfirmationRescore(scored.score, pkg.current_score, pkg.risk_level, riskLevelFromScore(scored.score, project.threshold_critical, project.threshold_warn))) {
+          scored = pickConfirmedScore(scored, await scorePackageForMonitoring(pkg.name, pkg.ecosystem));
+        }
         const newLevel = riskLevelFromScore(scored.score, project.threshold_critical, project.threshold_warn);
 
         let alert: ScannedPkg["alert"] = null;
